@@ -64,6 +64,7 @@ Optional env:
 """
 from __future__ import annotations
 
+import http.client
 import json
 import math
 import os
@@ -134,7 +135,8 @@ def fetch_json(url: str, api_key: str | None = None,
             raise RuntimeError(
                 f"HTTP {exc.code} {url}: "
                 f"{exc.read().decode(errors='replace')[:300]}") from exc
-        except (URLError, TimeoutError, ConnectionError):
+        except (URLError, TimeoutError, ConnectionError,
+                http.client.HTTPException):
             attempt += 1
             if payload is not None or attempt > retries:
                 raise
@@ -280,7 +282,8 @@ class Bot:
         except RuntimeError as exc:  # explicit refusal: not a fill
             log(f"{symbol} order refused: {exc}")
             return False
-        except (URLError, TimeoutError, ConnectionError) as exc:
+        except (URLError, TimeoutError, ConnectionError,
+                http.client.HTTPException) as exc:
             found = self._lookup(cid)
             log(f"{symbol} order outcome unknown ({exc}); lookup "
                 f"{'found it' if found else 'found nothing'} id={cid}; "
@@ -358,7 +361,14 @@ class Bot:
             for venue in venues:
                 sym = f"{pair}.{venue}"
                 if not eligible or sym in eligible:
-                    chosen[pair] = eligible.get(sym, {"symbol": sym})
+                    # Fallback steps if the instrument read failed:
+                    # MASSIVE_FX trades whole base units, KRAKEN fine.
+                    fallback = {"symbol": sym,
+                                "qty_increment": "1" if venue == "MASSIVE_FX"
+                                else "0.00000001",
+                                "min_qty": "1" if venue == "MASSIVE_FX"
+                                else "7"}
+                    chosen[pair] = eligible.get(sym, fallback)
                     break
         return chosen
 
@@ -385,7 +395,7 @@ class Bot:
     @staticmethod
     def qty_text(qty: float, instrument: dict) -> str | None:
         """Floor qty to the instrument's step; None below its minimum."""
-        step = float(instrument.get("qty_increment") or 0.01)
+        step = float(instrument.get("qty_increment") or 1)
         min_qty = float(instrument.get("min_qty") or step)
         floored = math.floor(qty / step + 1e-9) * step
         if floored < min_qty - 1e-12 or floored <= 0:
